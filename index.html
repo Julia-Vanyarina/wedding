@@ -286,8 +286,9 @@ code{background:rgba(58,43,34,.07);padding:1px 5px;border-radius:5px;font-size:.
 <script>
 "use strict";
 /* ================= Версия приложения ================= */
-const APP_VERSION = "1.18.0";
+const APP_VERSION = "1.19.0";
 const APP_CHANGES = [
+  { v: "1.19.0", d: "19.12.2026", t: "Внесены покупки алкоголя: брют Аристов Anima, водка Белая Сова, виски Ballantine’s и Jameson (8 700 ₽ и 10 800 ₽). Учтена договорённость с Radisson: 50% алкоголя берём у них — полосы «куплено» считают только свою часть." },
   { v: "1.18.0", d: "20.11.2026", t: "Калькулятор алкоголя: сколько уже куплено — полоса накопления по каждому напитку и общий итог, кнопка «Отметить покупку». Внесено шампанское Голицын брют: 18 бутылок, 7 560 ₽, родители пополам." },
   { v: "1.17.2", d: "15.11.2026", t: "Лимончелло — домашнее: считается в литрах, а не в бутылках. Любителям — 300 мл, плюс рюмка 50 мл каждому пьющему гостю попробовать." },
   { v: "1.17.1", d: "15.11.2026", t: "В калькулятор алкоголя добавлено лимончелло." },
@@ -364,7 +365,7 @@ function alcoSettings(d) {
   const a = d.alcohol || {};
   const norms = {};
   DRINKS.forEach(x => { const n = (a.norms || {})[x.k] || {}; norms[x.k] = { per: Number(n.per ?? x.per) || 0, bottle: Number(n.bottle ?? x.bottle) || 0 }; });
-  return { reserve: Number(a.reserve ?? 30), norms, limoTaste: Number(a.limoTaste ?? 50), bought: a.bought || {} };
+  return { reserve: Number(a.reserve ?? 30), norms, limoTaste: Number(a.limoTaste ?? 50), bought: a.bought || {}, hotelPct: Number(a.hotelPct ?? 0) };
 }
 function alcoCalc(d) {
   const st = alcoSettings(d);
@@ -383,8 +384,12 @@ function alcoCalc(d) {
     const ml = (n * nm.per + extra) * (1 + st.reserve / 100);
     const bottles = nm.bottle ? Math.ceil(ml / nm.bottle) : 0;
     const litres = nm.bottle ? 0 : Math.ceil(ml / 500) / 2; // до 0,5 л вверх
-    const need = nm.bottle ? bottles : litres;
-    return { k: x.k, n, litres, bottles, bottle: nm.bottle, home: !nm.bottle, extra: !!extra, need, bought: Number(st.bought[x.k]) || 0 };
+    // часть алкоголя по договорённости берём у ресторана: свои покупки сравниваем только со своей частью
+    // если своего уже куплено на всё, у ресторана этот напиток не берём
+    const bought = Number(st.bought[x.k]) || 0;
+    const hotel = nm.bottle && bought < bottles ? Math.round(bottles * st.hotelPct / 100) : 0;
+    const need = nm.bottle ? bottles - hotel : litres;
+    return { k: x.k, n, litres, bottles, bottle: nm.bottle, home: !nm.bottle, extra: !!extra, need, hotel, bought };
   });
   return { st, people, rows, unset: people[NO_DRINK], none: people["Не пьёт"] };
 }
@@ -874,6 +879,25 @@ const MIGRATIONS = [
     const host = d.expenses.find(x => x.cat === "Ведущий");
     if (host && host.payer !== "Родители") host.payer = "Родители";
   } },
+  { id: "dec19-alcohol", text: "внесены покупки алкоголя (Метро 19.12 — 8 700 ₽; ранее — 10 800 ₽): всего 17 брют Anima, 5 водки Белая Сова, 4 виски; договорённость с Radisson — 50% алкоголя берём у них", fn: d => {
+    const addE = (title, sum, note) => { if (!d.expenses.some(x => x.title === title)) d.expenses.push({ id: newId("e"), cat: "Алкоголь", title, planned: sum, paid: sum, status: "Оплачено", vendor: "", note, payer: "Родители" }); };
+    addE("Алкоголь: 11 брют Аристов Anima, 2 виски Jameson 0,7", 10800, "Первая закупка");
+    addE("Алкоголь (Метро, 19.12): 6 брют Anima, 5 водки Белая Сова, 2 виски Ballantine’s", 8700, "Брют 6 × 599 ₽, водка 0,5 л 5 × 549 ₽, виски 2 × 1 199 ₽");
+    d.alcohol = d.alcohol || {}; const b = d.alcohol.bought = d.alcohol.bought || {};
+    const atLeast = (k, n) => { if (!(Number(b[k]) >= n)) b[k] = n; };
+    atLeast("Шампанское", 35);      // 18 Голицын + 17 Anima
+    atLeast("Водка", 5);
+    atLeast("Коньяк / виски", 4);
+    if (d.alcohol.hotelPct == null) d.alcohol.hotelPct = 50;
+    const hall = d.venues.find(v => /radisson/i.test(v.name) && /зал/i.test(v.name));
+    if (hall && !/50%/.test(hall.alcohol || "")) hall.alcohol = "Договорились: 50% алкоголя берём у Radisson, остальное своё";
+    (d.tasks || []).forEach(x => { if (/свой алкоголь/i.test(x.text) && /Пробковый/i.test(x.text) && !x.done) { x.done = true; x.doneBy = "Юля"; x.doneAt = new Date().toISOString(); x.note = x.note || "Договорились: 50% алкоголя берём у Radisson"; } });
+    if (!(d.tasks || []).some(x => /алкоголь берём у Radisson/i.test(x.text))) {
+      const i = (d.tasks || []).findIndex(x => /Radisson/.test(x.section));
+      const t = { id: newId("t"), section: i >= 0 ? d.tasks[i].section : "Уточнить у Radisson (Татьяна)", text: "Выбрать, какой алкоголь берём у Radisson (50% по договорённости), и узнать цены", note: "", done: false, doneBy: "", doneAt: "" };
+      if (i >= 0) d.tasks.splice(i, 0, t); else d.tasks.unshift(t);
+    }
+  } },
   { id: "extras-1", text: "добавлены оценки трат: фуршет, десерты, видеограф, ведущий, музыканты", fn: d => {
     EXTRAS.forEach(x => { if (!d.expenses.some(e => e.title === x.title)) d.expenses.push({ id: newId("e"), cat: x.cat, title: x.title, planned: x.planned, paid: 0, status: "Выбираем", vendor: "", note: x.note }); });
   } }
@@ -1205,12 +1229,13 @@ function renderAlcohol(d) {
   <div class="card">
     <div class="row"><h2>Калькулятор алкоголя</h2><span class="spacer"></span><button class="btn ghost" data-act="alco-norms">Нормы и запас</button></div>
     <p class="small muted" style="margin:0 0 10px">У каждого гостя отметьте один или несколько напитков — бутылки посчитаются сами. Если напитков несколько, норма гостя делится между ними поровну. Считаем всех, кроме «Не придёт», вместе с «+1» и «+1?». Запас ${c.st.reserve}%.</p>
+    ${c.st.hotelPct ? `<p class="small" style="margin:0 0 10px">По договорённости <b>${c.st.hotelPct}%</b> алкоголя берём у Radisson. В полосах «куплено» — только ваша часть, у ресторана — остальное.</p>` : ""}
     ${c.unset ? `<p class="small" style="margin:0 0 10px;color:var(--warn)">Напиток не выбран у ${c.unset} ${plural(c.unset, "человека", "человек", "человек")} — они пока не посчитаны.</p>` : ""}
     <div class="alco">
       <div class="alco-h"><span>Напиток</span><span>Людей</span><span>Бутылок</span></div>
       ${c.rows.map(r => `<div class="alco-r${r.n || r.litres ? "" : " zero"}"><span>${esc(r.k)}${r.bottle ? ` <span class="muted small">${(r.bottle / 1000).toString().replace(".", ",")} л</span>` : ` <span class="muted small">домашнее${r.extra ? `, + рюмка каждому` : ""}</span>`}</span><span class="num">${fmtN(Math.round(r.n * 10) / 10)}</span><b class="num">${r.home ? `${fmtN(r.litres)} л` : r.bottles}</b></div>${buyBar(r)}`).join("")}
       <div class="alco-r tot"><span>Всего бутылок <span class="muted small">(без домашнего)</span></span><span class="num">${fmtN(Math.round(c.rows.reduce((a, r) => a + r.n, 0) * 10) / 10)}${c.none ? ` <span class="muted small">+ ${c.none} не пьют</span>` : ""}</span><b class="num">${total}</b></div>
-      ${(() => { const got = c.rows.filter(r => !r.home).reduce((a, r) => a + Math.min(r.bought, r.bottles), 0), over = c.rows.filter(r => !r.home).reduce((a, r) => a + r.bought, 0); return total || over ? `<div class="buy tot"><div class="meter buy-m${got >= total && total ? " done" : ""}" role="img" aria-label="Куплено ${over} из ${total} бутылок"><i style="width:${total ? Math.min(100, got / total * 100) : 100}%"></i></div><span class="small num">Куплено <b>${over}</b> из ${total} бутылок${got >= total && total ? " — всё куплено" : ""}</span></div>` : ""; })()}
+      ${(() => { const st = c.rows.filter(r => !r.home); const own = st.reduce((a, r) => a + r.need, 0), hotel = st.reduce((a, r) => a + r.hotel, 0); const got = st.reduce((a, r) => a + Math.min(r.bought, r.need), 0), over = st.reduce((a, r) => a + r.bought, 0); return own || over ? `<div class="buy tot"><div class="meter buy-m${got >= own && own ? " done" : ""}" role="img" aria-label="Куплено ${over} из ${own} бутылок"><i style="width:${own ? Math.min(100, got / own * 100) : 100}%"></i></div><span class="small num">${hotel ? "Своя часть: куплено" : "Куплено"} <b>${got}</b> из ${own} бутылок${over > got ? ` (всего куплено ${over})` : ""}${hotel ? ` · ещё ${hotel} берём у Radisson` : ""}${got >= own && own ? " — всё куплено" : ""}</span></div>` : ""; })()}
     </div>
     <div class="actions" style="margin-top:10px"><button class="btn" data-act="alco-bought">Отметить покупку</button></div>
     <details class="split" id="drinksBox" style="margin-top:14px" ${S.drinksOpen ? "open" : ""}>
@@ -1232,7 +1257,7 @@ function buyBar(r) {
   const done = r.need && r.bought >= r.need;
   const pct = r.need ? Math.min(100, r.bought / r.need * 100) : 100;
   return `<div class="buy"><div class="meter buy-m${done ? " done" : ""}" role="img" aria-label="${esc(r.k)}: ${r.home ? "готово" : "куплено"} ${r.bought} из ${fmtN(r.need)} ${unit}"><i style="width:${pct}%"></i></div>
-    <span class="small num ${done ? "" : "muted"}">${r.home ? "готово" : "куплено"} ${fmtN(r.bought)} из ${fmtN(r.need)} ${unit}${done ? (r.bought > r.need ? ` · на ${fmtN(r.bought - r.need)} больше` : " ✓") : ` · ещё ${fmtN(Math.round((r.need - r.bought) * 10) / 10)}`}</span></div>`;
+    <span class="small num ${done ? "" : "muted"}">${r.home ? "готово" : "куплено"} ${fmtN(r.bought)} из ${fmtN(r.need)} ${unit}${done ? (r.bought > r.need ? ` · на ${fmtN(r.bought - r.need)} больше` : " ✓") : ` · ещё ${fmtN(Math.round((r.need - r.bought) * 10) / 10)}`}${r.hotel ? ` · у Radisson ${r.hotel}` : ""}</span></div>`;
 }
 function editAlcoBought() {
   const st = alcoSettings(S.data);
@@ -1250,13 +1275,13 @@ function editAlcoBought() {
 }
 function editAlcoNorms() {
   const st = alcoSettings(S.data);
-  const fields = [{ k: "reserve", label: "Запас, %", type: "number", half: 1 }, { k: "limoTaste", label: "Лимончелло: рюмка каждому гостю, мл", type: "number", half: 1 }];
-  const val = { reserve: st.reserve, limoTaste: st.limoTaste };
+  const fields = [{ k: "reserve", label: "Запас, %", type: "number", half: 1 }, { k: "limoTaste", label: "Лимончелло: рюмка каждому гостю, мл", type: "number", half: 1 }, { k: "hotelPct", label: "Сколько алкоголя берём у ресторана, %", type: "number" }];
+  const val = { reserve: st.reserve, limoTaste: st.limoTaste, hotelPct: st.hotelPct };
   DRINKS.filter(x => x.k !== "Не пьёт").forEach((x, i) => { fields.push({ k: "p" + i, label: `${x.k}: мл на человека`, type: "number", half: 1 }, { k: "b" + i, label: "бутылка, мл (0 — домашнее, в литрах)", type: "number", half: 1 }); val["p" + i] = st.norms[x.k].per; val["b" + i] = st.norms[x.k].bottle; });
   openForm({
     title: "Нормы и запас", fields, value: val,
     onSave: v => mutate(`изменил(а) нормы алкоголя (запас ${v.reserve}%)`, d => {
-      d.alcohol = { ...(d.alcohol || {}), reserve: v.reserve, limoTaste: v.limoTaste, norms: {} };
+      d.alcohol = { ...(d.alcohol || {}), reserve: v.reserve, limoTaste: v.limoTaste, hotelPct: v.hotelPct, norms: {} };
       DRINKS.filter(x => x.k !== "Не пьёт").forEach((x, i) => d.alcohol.norms[x.k] = { per: v["p" + i], bottle: v["b" + i] });
     })
   });
