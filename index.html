@@ -286,8 +286,9 @@ code{background:rgba(58,43,34,.07);padding:1px 5px;border-radius:5px;font-size:.
 <script>
 "use strict";
 /* ================= Версия приложения ================= */
-const APP_VERSION = "1.20.0";
+const APP_VERSION = "1.20.1";
 const APP_CHANGES = [
+  { v: "1.20.1", d: "19.12.2026", t: "Поле «Кто оплатил» прямо в форме траты и площадки, рядом с «Уже оплачено»." },
   { v: "1.20.0", d: "19.12.2026", t: "Платежи: у трат и площадки можно записать, кто именно оплатил и сколько. Сводка «Кто что оплатил» — в свёрнутом блоке во вкладке «Траты». Внесены платежи Александра В и Татьяны Ж." },
   { v: "1.19.0", d: "19.12.2026", t: "Внесены покупки алкоголя: брют Аристов Anima, водка Белая Сова, виски Ballantine’s и Jameson (8 700 ₽ и 10 800 ₽). Учтена договорённость с Radisson: 50% алкоголя берём у них — полосы «куплено» считают только свою часть." },
   { v: "1.18.0", d: "20.11.2026", t: "Калькулятор алкоголя: сколько уже куплено — полоса накопления по каждому напитку и общий итог, кнопка «Отметить покупку». Внесено шампанское Голицын брют: 18 бутылок, 7 560 ₽, родители пополам." },
@@ -1240,6 +1241,18 @@ function paidByText(x) {
   const by = {}; ps.forEach(p => by[p.who] = (by[p.who] || 0) + (Number(p.amount) || 0));
   return `Оплатил(а): ${Object.entries(by).map(([w, a]) => `${esc(w)} — ${rub(a)}`).join(", ")}. `;
 }
+/* Поле «Кто оплатил» в форме: если «Уже оплачено» выросло — новая часть записывается на этого человека */
+function payWhoDefault(x) { const ps = paymentsOf(x); const names = [...new Set(ps.map(p => p.who))]; return names.length === 1 ? names[0] : ""; }
+function applyPaidBy(obj, paid, who) {
+  const ps = paymentsOf(obj).slice();
+  const sum = ps.reduce((a, p) => a + (Number(p.amount) || 0), 0);
+  if (!who) return ps;
+  const today = new Date().toLocaleDateString("ru-RU");
+  if (paid > sum) ps.push({ id: newId("p"), who, amount: paid - sum, date: today, note: sum ? "Доплата" : "" });
+  else if (ps.length === 1 && paid === sum && ps[0].who !== who) ps[0] = { ...ps[0], who };
+  else if (ps.length <= 1 && paid < sum) { if (paid > 0) ps.splice(0, ps.length, { ...(ps[0] || { id: newId("p"), date: today, note: "" }), who, amount: paid }); else ps.length = 0; }
+  return ps;
+}
 function payTargets(d) {
   return d.venues.filter(v => v.chosen || (Number(v.paid) || 0) > 0 || paymentsOf(v).length).map(v => ({ ref: "v:" + v.id, label: "Площадка: " + v.name, obj: v }))
     .concat(d.expenses.map(x => ({ ref: "e:" + x.id, label: (x.title || x.cat), obj: x })));
@@ -1666,6 +1679,7 @@ function editVenue(id) {
   const found = id ? S.data.venues.find(x => x.id === id) : null;
   if (id && !found) return;
   const v0 = { ...blank, ...(found || {}) };
+  v0.paidBy = found ? payWhoDefault(found) : "";
   openForm({
     title: id ? "Площадка" : "Новая площадка",
     fields: [
@@ -1683,6 +1697,7 @@ function editVenue(id) {
       { k: "covers", label: "Эти траты уже входят в стоимость площадки — не считать отдельно", type: "multi", options: ["Фуршет", "Торт", "Десерты", "Музыка", "Декор", "Флористика", "Ведущий"] },
       { k: "capacity", label: "Вместимость, человек", type: "number", half: 1 },
       { k: "paid", label: "Уже внесено, ₽", type: "number", half: 1 },
+      { k: "paidBy", label: "Кто внёс (имя)", list: payerNames(S.data), half: 1 },
       { k: "payer", label: "Кто платит («Родители» — пополам)", type: "select", options: PAYERS },
       { k: "rain", label: "План на дождь", half: 1 },
       { k: "musicUntil", label: "Музыка до (время)", half: 1 },
@@ -1694,10 +1709,12 @@ function editVenue(id) {
     ],
     value: v0,
     onSave: v => {
-      const apply = (d, vid) => { if (v.chosen) d.venues.forEach(x => x.chosen = false); const x = d.venues.find(y => y.id === vid); if (x) Object.assign(x, v); else d.venues.push({ id: vid, ...v }); };
+      const who = v.paidBy; delete v.paidBy;
+      const apply = (d, vid) => { if (v.chosen) d.venues.forEach(x => x.chosen = false); let x = d.venues.find(y => y.id === vid); if (x) { x.payments = applyPaidBy(x, Number(v.paid) || 0, who); Object.assign(x, v); } else { x = { id: vid, ...v }; x.payments = applyPaidBy(x, Number(v.paid) || 0, who); d.venues.push(x); } };
       if (!id) { const nid = newId("v"); return mutate(`добавил(а) площадку «${v.name}»${v.chosen ? " и выбрал(а) её" : ""}`, d => apply(d, nid)); }
       const same = (a, b) => Array.isArray(b) ? JSON.stringify(a || []) === JSON.stringify(b) : a === b;
       const ch = Object.keys(v).filter(k => !same(v0[k], v[k])).map(k => describeChange(k, v0[k], v[k]));
+      if (who && who !== v0.paidBy) ch.push(`внёс(ла): ${who}`);
       if (!ch.length) return true;
       return mutate(`изменил(а) площадку «${v.name}»: ${ch.join(", ")}`, d => apply(d, id));
     },
@@ -1709,6 +1726,8 @@ function editVenue(id) {
 function editExpense(id) {
   const e0 = id ? { payer: "Родители", ...S.data.expenses.find(x => x.id === id) } : { cat: "Фотограф", title: "", planned: 0, paid: 0, status: "Выбираем", vendor: "", note: "", payer: "Родители" };
   if (id && !S.data.expenses.some(x => x.id === id)) return;
+  const multi = id && new Set(paymentsOf(e0).map(p => p.who)).size > 1;
+  e0.paidBy = id ? payWhoDefault(e0) : "";
   if (!e0) return;
   openForm({
     title: id ? "Трата" : "Новая трата",
@@ -1718,16 +1737,20 @@ function editExpense(id) {
       { k: "title", label: "Что именно" },
       { k: "planned", label: "Стоимость по плану, ₽", type: "number", half: 1 },
       { k: "paid", label: "Уже оплачено, ₽", type: "number", half: 1 },
-      { k: "payer", label: "Кто платит («Родители» — пополам)", type: "select", options: PAYERS, half: 1 },
-      { k: "vendor", label: "Подрядчик (имя, контакт)", half: 1 },
+      { k: "paidBy", label: multi ? "Кто внёс новую часть оплаты" : "Кто оплатил (имя)", list: payerNames(S.data), half: 1 },
+      { k: "payer", label: "Чья это трата («Родители» — пополам)", type: "select", options: PAYERS, half: 1 },
+      { k: "vendor", label: "Подрядчик (имя, контакт)" },
       { k: "note", label: "Заметка", type: "textarea" }
     ],
     value: e0,
     onSave: v => {
-      if (!id) { const nid = newId("e"); return mutate(`добавил(а) трату «${v.title || v.cat}» — ${rub(v.planned)}`, d => { if (!d.expenses.some(x => x.id === nid)) d.expenses.push({ id: nid, ...v }); }); }
+      const who = v.paidBy; delete v.paidBy;
+      const payNote = who && v.paid ? `, оплатил(а) ${who}` : "";
+      if (!id) { const nid = newId("e"); return mutate(`добавил(а) трату «${v.title || v.cat}» — ${rub(v.planned)}${payNote}`, d => { if (!d.expenses.some(x => x.id === nid)) { const x = { id: nid, ...v }; x.payments = applyPaidBy(x, Number(v.paid) || 0, who); d.expenses.push(x); } }); }
       const ch = Object.keys(v).filter(k => (e0[k] ?? "") !== v[k]).map(k => describeChange(k, e0[k], v[k]));
+      if (who && who !== e0.paidBy) ch.push(`оплатил(а): ${who}`);
       if (!ch.length) return true;
-      return mutate(`изменил(а) трату «${v.title || v.cat}»: ${ch.join(", ")}`, d => { const x = d.expenses.find(y => y.id === id); if (x) Object.assign(x, v); });
+      return mutate(`изменил(а) трату «${v.title || v.cat}»: ${ch.join(", ")}`, d => { const x = d.expenses.find(y => y.id === id); if (x) { x.payments = applyPaidBy(x, Number(v.paid) || 0, who); Object.assign(x, v); } });
     },
     onDelete: id ? () => mutate(`удалил(а) трату «${e0.title || e0.cat}»`, d => { d.expenses = d.expenses.filter(x => x.id !== id); }) : null
   });
