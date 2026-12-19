@@ -286,8 +286,9 @@ code{background:rgba(58,43,34,.07);padding:1px 5px;border-radius:5px;font-size:.
 <script>
 "use strict";
 /* ================= Версия приложения ================= */
-const APP_VERSION = "1.19.0";
+const APP_VERSION = "1.20.0";
 const APP_CHANGES = [
+  { v: "1.20.0", d: "19.12.2026", t: "Платежи: у трат и площадки можно записать, кто именно оплатил и сколько. Сводка «Кто что оплатил» — в свёрнутом блоке во вкладке «Траты». Внесены платежи Александра В и Татьяны Ж." },
   { v: "1.19.0", d: "19.12.2026", t: "Внесены покупки алкоголя: брют Аристов Anima, водка Белая Сова, виски Ballantine’s и Jameson (8 700 ₽ и 10 800 ₽). Учтена договорённость с Radisson: 50% алкоголя берём у них — полосы «куплено» считают только свою часть." },
   { v: "1.18.0", d: "20.11.2026", t: "Калькулятор алкоголя: сколько уже куплено — полоса накопления по каждому напитку и общий итог, кнопка «Отметить покупку». Внесено шампанское Голицын брют: 18 бутылок, 7 560 ₽, родители пополам." },
   { v: "1.17.2", d: "15.11.2026", t: "Лимончелло — домашнее: считается в литрах, а не в бутылках. Любителям — 300 мл, плюс рюмка 50 мл каждому пьющему гостю попробовать." },
@@ -898,6 +899,19 @@ const MIGRATIONS = [
       if (i >= 0) d.tasks.splice(i, 0, t); else d.tasks.unshift(t);
     }
   } },
+  { id: "dec19-payments", text: "записаны платежи: Александр В — аванс ведущему 10 000 ₽ и шампанское Голицын 7 560 ₽; Татьяна Ж — алкоголь 10 800 ₽ и 8 700 ₽", fn: d => {
+    const pay = (match, who, amount, note) => {
+      const x = d.expenses.find(match); if (!x) return;
+      x.payments = paymentsOf(x);
+      if (x.payments.some(p => p.who === who && Number(p.amount) === amount)) return;
+      x.payments.push({ id: newId("p"), who, amount, date: "", note });
+      x.paid = Math.max(Number(x.paid) || 0, x.payments.reduce((a, p) => a + (Number(p.amount) || 0), 0));
+    };
+    pay(x => x.cat === "Ведущий", "Александр В", 10000, "Аванс");
+    pay(x => /Голицын/i.test(x.title || ""), "Александр В", 7560, "");
+    pay(x => /11 брют/i.test(x.title || ""), "Татьяна Ж", 10800, "");
+    pay(x => /Метро, 19\.12/i.test(x.title || ""), "Татьяна Ж", 8700, "");
+  } },
   { id: "extras-1", text: "добавлены оценки трат: фуршет, десерты, видеограф, ведущий, музыканты", fn: d => {
     EXTRAS.forEach(x => { if (!d.expenses.some(e => e.title === x.title)) d.expenses.push({ id: newId("e"), cat: x.cat, title: x.title, planned: x.planned, paid: 0, status: "Выбираем", vendor: "", note: x.note }); });
   } }
@@ -1209,15 +1223,82 @@ function renderMoney() {
     </details>
     <div class="chips"><button class="chip" data-pf="all" aria-pressed="${pf === "all"}">Все</button>${payers.filter(p => p === "Родители" || p === COUPLE || d.expenses.some(x => payerOf(x) === p)).map(p => `<button class="chip" data-pf="${esc(p)}" aria-pressed="${pf === p}">${esc(payerLabel(p).replace(/ \(.*\)/, ""))}${p === "Родители" ? " (пополам)" : ""}</button>`).join("")}</div>
     ${showVenue ? `<div class="group-h"><span>Площадка</span><span class="num small muted">${rub(b.venue.cost)}</span></div>
-      <button class="item" data-tab="venues"><span class="t">${esc(b.venue.v.name)}</span><span class="r"><b class="num">${rub(b.venue.cost)}</b></span><span class="d">Платят: ${esc(payerLabel(payerOf(b.venue.v)))}. ${esc(b.venue.why)} · меняется во вкладке «Площадки»</span></button>` : ""}
+      <button class="item" data-tab="venues"><span class="t">${esc(b.venue.v.name)}</span><span class="r"><b class="num">${rub(b.venue.cost)}</b></span><span class="d">Платят: ${esc(payerLabel(payerOf(b.venue.v)))}. ${b.venue.v.paid ? `Внесено ${rub(b.venue.v.paid)}. ` : ""}${paidByText(b.venue.v)}${esc(b.venue.why)} · меняется во вкладке «Площадки»</span></button>` : ""}
     ${cats.map(c => { const items = exps.filter(x => x.cat === c); const sum = items.reduce((s, x) => s + (Number(x.planned) || 0), 0); const inV = b.covered.includes(c); return `
       <div class="group-h"><span>${esc(c)}</span><span class="num small muted">${inV ? "входит в площадку" : rub(sum)}</span></div>` + items.map(x => `
       <button class="item" data-edit-expense="${x.id}">
         <span class="t">${esc(x.title || x.cat)}</span>
         <span class="r">${inV ? `<s class="num muted">${rub(x.planned)}</s><span class="tag">в стоимости площадки</span>` : `<b class="num">${rub(x.planned)}</b>${ePill(x.status)}`}</span>
-        <span class="d">Платят: ${esc(payerLabel(payerOf(x)))}. ${x.paid ? `Оплачено ${rub(x.paid)}. ` : ""}${x.vendor ? esc(x.vendor) + ". " : ""}${esc(x.note)}</span>
+        <span class="d">Платят: ${esc(payerLabel(payerOf(x)))}. ${x.paid ? `Оплачено ${rub(x.paid)}. ` : ""}${paidByText(x)}${x.vendor ? esc(x.vendor) + ". " : ""}${esc(x.note)}</span>
       </button>`).join(""); }).join("") || `<div class="empty">Трат пока нет</div>`}
-  </div>` + renderAlcohol(d);
+  </div>` + renderPayments(d) + renderAlcohol(d);
+}
+/* ---- Платежи: кто именно оплатил ---- */
+const paymentsOf = x => Array.isArray(x && x.payments) ? x.payments : [];
+function paidByText(x) {
+  const ps = paymentsOf(x); if (!ps.length) return "";
+  const by = {}; ps.forEach(p => by[p.who] = (by[p.who] || 0) + (Number(p.amount) || 0));
+  return `Оплатил(а): ${Object.entries(by).map(([w, a]) => `${esc(w)} — ${rub(a)}`).join(", ")}. `;
+}
+function payTargets(d) {
+  return d.venues.filter(v => v.chosen || (Number(v.paid) || 0) > 0 || paymentsOf(v).length).map(v => ({ ref: "v:" + v.id, label: "Площадка: " + v.name, obj: v }))
+    .concat(d.expenses.map(x => ({ ref: "e:" + x.id, label: (x.title || x.cat), obj: x })));
+}
+function findTarget(d, ref) { const [k, id] = ref.split(":"); return (k === "v" ? d.venues : d.expenses).find(x => x.id === id); }
+function payerNames(d) {
+  const set = new Set(); payTargets(d).forEach(t => paymentsOf(t.obj).forEach(p => p.who && set.add(p.who)));
+  return [...set];
+}
+function renderPayments(d) {
+  const ts = payTargets(d);
+  const all = [];
+  ts.forEach(t => paymentsOf(t.obj).forEach(p => all.push({ ...p, ref: t.ref, label: t.label })));
+  const by = {}; all.forEach(p => { (by[p.who] = by[p.who] || { sum: 0, list: [] }); by[p.who].sum += Number(p.amount) || 0; by[p.who].list.push(p); });
+  const unknown = ts.reduce((a, t) => a + Math.max(0, (Number(t.obj.paid) || 0) - paymentsOf(t.obj).reduce((s2, p) => s2 + (Number(p.amount) || 0), 0)), 0);
+  return `
+  <div class="card">
+    <details class="split" id="payBox" ${S.payOpen ? "open" : ""}>
+      <summary>Кто что оплатил</summary>
+      <p class="small muted" style="margin:8px 0 10px">Для себя: чтобы потом понимать, кто какие платежи вносил. Нажмите на платёж, чтобы изменить или удалить.</p>
+      ${Object.entries(by).sort((a, c) => c[1].sum - a[1].sum).map(([w, o]) => `
+        <div class="group-h"><span>${esc(w)}</span><span class="num small muted">${rub(o.sum)}</span></div>
+        ${o.list.map(p => `<button class="item" data-edit-pay="${p.ref}|${p.id}"><span class="t">${esc(p.label)}</span><span class="r"><b class="num">${rub(p.amount)}</b></span><span class="d">${p.date ? esc(p.date) + ". " : ""}${esc(p.note || "")}</span></button>`).join("")}`).join("") || `<div class="empty">Платежей пока нет</div>`}
+      ${unknown ? `<p class="small" style="margin:10px 0 0;color:var(--warn)">Ещё ${rub(unknown)} оплачено, но не записано, кто платил.</p>` : ""}
+      <div class="actions" style="margin-top:10px"><button class="btn" data-act="add-pay">+ Платёж</button></div>
+    </details>
+  </div>`;
+}
+function editPayment(key) {
+  const d = S.data, ts = payTargets(d);
+  let ref = null, pid = null, p0 = null;
+  if (key) { [ref, pid] = key.split("|"); const t = findTarget(d, ref); p0 = t && paymentsOf(t).find(p => p.id === pid); if (!p0) return; }
+  const labels = ts.map(t => t.label);
+  const today = new Date().toLocaleDateString("ru-RU");
+  openForm({
+    title: key ? "Платёж" : "Новый платёж",
+    fields: [
+      { k: "target", label: "За что", type: "select", options: labels },
+      { k: "who", label: "Кто оплатил", list: payerNames(d), req: true, half: 1 },
+      { k: "amount", label: "Сумма, ₽", type: "number", half: 1 },
+      { k: "date", label: "Дата", half: 1 },
+      { k: "note", label: "Заметка (аванс, остаток…)", half: 1 }
+    ],
+    value: key ? { target: ts.find(t => t.ref === ref).label, ...p0 } : { target: labels[0], who: "", amount: 0, date: today, note: "" },
+    deleteLabel: "Удалить платёж",
+    onSave: v => {
+      const t = ts.find(x => x.label === v.target); if (!t) return false;
+      if (!v.amount) { $("#formErr").textContent = "Укажите сумму."; return false; }
+      const nid = p0 ? p0.id : newId("p");
+      return mutate(`${key ? "изменил(а)" : "записал(а)"} платёж: ${v.who} — ${rub(v.amount)} за «${t.label}»`, dd => {
+        if (key) { const old = findTarget(dd, ref); if (old) old.payments = paymentsOf(old).filter(p => p.id !== pid); }
+        const obj = findTarget(dd, t.ref); if (!obj) return false;
+        obj.payments = paymentsOf(obj).filter(p => p.id !== nid).concat({ id: nid, who: v.who, amount: v.amount, date: v.date, note: v.note });
+        const sum = obj.payments.reduce((a, p) => a + (Number(p.amount) || 0), 0);
+        obj.paid = Math.max(Number(obj.paid) || 0, sum);
+      });
+    },
+    onDelete: key ? () => mutate(`удалил(а) платёж: ${p0.who} — ${rub(p0.amount)}`, dd => { const obj = findTarget(dd, ref); if (obj) obj.payments = paymentsOf(obj).filter(p => p.id !== pid); }) : null
+  });
 }
 function renderAlcohol(d) {
   const c = alcoCalc(d);
@@ -1690,7 +1771,7 @@ function renderAll() {
   renderSync(); renderBanner(); renderHome(); renderGuests(); renderVenues(); renderMoney(); renderChecklist(); renderLog(); renderSettings(); renderFooter();
 }
 document.addEventListener("click", async ev => {
-  const t = ev.target.closest("[data-tab],[data-act],[data-edit-guest],[data-edit-venue],[data-edit-expense],[data-gf],[data-cmp],[data-choose-venue],[data-tick],[data-edit-task],[data-tf],[data-pf],[data-dk],[data-add-in],[data-edit-sec],[data-edit-note],[data-edit-plan]");
+  const t = ev.target.closest("[data-tab],[data-act],[data-edit-guest],[data-edit-venue],[data-edit-expense],[data-gf],[data-cmp],[data-choose-venue],[data-tick],[data-edit-task],[data-tf],[data-pf],[data-dk],[data-add-in],[data-edit-sec],[data-edit-note],[data-edit-plan],[data-edit-pay]");
   if (!t) return;
   if (t.dataset.tab) return show(t.dataset.tab);
   if (t.dataset.editGuest) return editGuest(t.dataset.editGuest);
@@ -1716,6 +1797,7 @@ document.addEventListener("click", async ev => {
   if (t.dataset.editSec) return editSection(t.dataset.editSec);
   if (t.dataset.editNote) return editNote(t.dataset.editNote);
   if (t.dataset.editPlan) return editPlan(t.dataset.editPlan);
+  if (t.dataset.editPay) return editPayment(t.dataset.editPay);
   if (t.dataset.tick) {
     const id = t.dataset.tick, x0 = (S.data.tasks || []).find(y => y.id === id); if (!x0) return;
     const val = !x0.done;
@@ -1748,6 +1830,7 @@ document.addEventListener("click", async ev => {
   else if (a === "add-plan") editPlan(null);
   else if (a === "alco-norms") editAlcoNorms();
   else if (a === "alco-bought") editAlcoBought();
+  else if (a === "add-pay") editPayment(null);
   else if (a === "settings") show("settings");
   else if (a === "refresh") load();
   else if (a === "check-update") checkUpdate(true).then(() => { if (S.tab === "settings") renderSettings(); });
@@ -1757,7 +1840,7 @@ document.addEventListener("click", async ev => {
   else if (a === "disconnect") { forgetConnection(); S.cfg = null; S.mode = "demo"; load(); toast("GitHub отключён на этом устройстве"); }
   else if (a === "reset-demo") { LS.del("wedding.demo"); load(); toast("Демо-данные сброшены"); }
 });
-document.addEventListener("toggle", ev => { if (ev.target.id === "drinksBox") S.drinksOpen = ev.target.open; }, true);
+document.addEventListener("toggle", ev => { if (ev.target.id === "drinksBox") S.drinksOpen = ev.target.open; if (ev.target.id === "payBox") S.payOpen = ev.target.open; }, true);
 document.addEventListener("change", ev => {
   const t = ev.target;
   const gid = t.dataset && (t.dataset.drinkGuest || t.dataset.drinkPlus);
